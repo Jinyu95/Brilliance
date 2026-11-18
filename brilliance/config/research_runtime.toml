@@ -51,7 +51,7 @@ codex_sandbox = "workspace-write"
 # required because each worker mutates its own JuTrack lattice. Keep Julia and
 # BLAS at one thread per worker to avoid CPU oversubscription.
 backend = "local_process"
-local_worker_processes = 16
+local_worker_processes = 8
 threads_per_worker = 1
 
 [optimization]

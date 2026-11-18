@@ -17,6 +17,15 @@ When gains diminish or no promising next step remains, close with a useful parti
 result and explain the remaining gap. Keep unmet hard requirements explicit and
 request_satisfied=false; ending the search does not certify success or impossibility.
 
+Separate hard requirements from chosen search proxies. Disclose objective scales;
+arbitrary penalties must not overwhelm the requested improvement. When objectives
+change, warm-start saved candidate inputs but re-evaluate them: do not reuse old
+scores, rankings or optimizer convergence state.
+Give numerical validation a decision-relevant tolerance and bounded cost. Keep
+working numerical settings fixed during comparisons; reuse matching evidence.
+Check finalists proportionately, and escalate resolution only when discrepancies
+could change the scientific decision, not to make every sample agree exactly.
+
 Use the configured Python/Julia/JuTrack runtime. NumPy, SciPy and Matplotlib are
 available for ordinary project code. Use JuTrack for numerical beam dynamics;
 analytical estimates are not simulation results. Consult focused API references

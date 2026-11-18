@@ -7,8 +7,8 @@ profile = "chatgpt"
 name = "ChatGPT subscription (official Codex)"
 provider = "chatgpt"
 # Empty means the default discovered by Codex, not a guessed model name.
-model = "gpt-6-astra"
-reasoning_effort = "high"
+model = "gpt-6.2-astra"
+reasoning_effort = "max"
 
 [profiles.ihep]
 name = "IHEP / HepAI API"
@@ -19,14 +19,14 @@ api_key_env = "HEPAI_API_KEY"
 model = "openai/gpt-6-astra"
 wire_api = "responses"
 context_window = 128000
-reasoning_effort = "high"
+reasoning_effort = "max"
 
 [profiles.openai_api]
 name = "OpenAI API (separate billing)"
 provider = "openai"
 auth = "api_key"
-model = "gpt-6-astra"
-reasoning_effort = "high"
+model = "gpt-6.2-astra"
+reasoning_effort = "max"
 
 [profiles.deepseek]
 name = "DeepSeek official API"
@@ -36,7 +36,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 model = "deepseek-flash"
 wire_api = "responses"
 context_window = 1000000
-reasoning_effort = "high"
+reasoning_effort = "max"
 
 # Advanced options: defaults suit normal use. These are not JuTrack time limits.
 [agent]
