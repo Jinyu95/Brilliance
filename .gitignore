@@ -35,6 +35,7 @@ research_runs*/
 
 # Local development and private post-analysis (kept on disk, not published).
 /tests/*
+!/tests/test_worker_venv.py
 !/tests/test_continuation_budget.py
 !/tests/test_native_continuation.py
 !/tests/test_research_handoffs.py

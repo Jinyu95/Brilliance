@@ -143,13 +143,13 @@ def cached_runtime_readiness(
         reasons.append("the Brilliance/JuTrack API contract changed")
     expected_paths = {
         "python": environment.python_executable,
-        "julia": environment.julia_executable,
-        "libjulia": environment.libjulia,
-        "pyjutrack": environment.pyjutrack_module,
+        "julia": environment.julia_executable.resolve(),
+        "libjulia": environment.libjulia.resolve(),
+        "pyjutrack": environment.pyjutrack_module.resolve(),
     }
     for name, expected in expected_paths.items():
-        recorded = str(record.get(name, "")).casefold()
-        if recorded != str(expected.resolve()).casefold():
+        recorded = record.get(name)
+        if not isinstance(recorded, str) or Path(recorded) != expected:
             reasons.append(f"configured {name} changed")
     checked_at = _parse_checked_at(record.get("checked_at"))
     if checked_at is None or time.time() - checked_at > max_age_s:
@@ -217,7 +217,7 @@ def probe_runtime(environment: ResearchEnvironment | None = None) -> dict[str, A
         "contract_fingerprint": runtime_contract_fingerprint(runtime),
         "jutrack_service_version": JUTRACK_SERVICE_VERSION,
         "jutrack_api_contract_version": JUTRACK_API_CONTRACT_VERSION,
-        "python": str(runtime.python_executable.resolve()),
+        "python": str(runtime.python_executable),
         "julia": str(runtime.julia_executable.resolve()),
         "libjulia": str(runtime.libjulia.resolve()),
         "depot": str(runtime.julia_depot.resolve()),
