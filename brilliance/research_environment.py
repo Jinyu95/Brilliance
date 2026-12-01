@@ -106,7 +106,9 @@ class ResearchEnvironment:
                 f"Research runtime config must define [python].{platform_key}; "
                 "Brilliance never selects a Python interpreter at runtime."
             )
-        python_path = _resolve(root, configured_python)
+        # Launch via the configured entry point. On POSIX a venv's python is
+        # usually a symlink to the base binary; dereferencing it loses the venv.
+        python_path = root / Path(configured_python).expanduser()
         if not python_path.is_file():
             raise ResearchEnvironmentError(
                 "Configured Python executable does not exist: "
@@ -191,13 +193,7 @@ class ResearchEnvironment:
     def is_active_python(self) -> bool:
         """Return whether this process is running under the configured Python."""
 
-        active = Path(sys.executable)
-        try:
-            return os.path.samefile(active, self.python_executable)
-        except OSError:
-            active_text = str(active.resolve()).casefold()
-            configured_text = str(self.python_executable.resolve()).casefold()
-            return active_text == configured_text
+        return active_python_matches(self.python_executable)
 
     def require_active_python(self, *, operation: str = "Brilliance") -> None:
         """Reject scientific execution under an unconfigured interpreter."""
@@ -205,7 +201,7 @@ class ResearchEnvironment:
         if self.is_active_python():
             return
         raise ResearchEnvironmentError(
-            f"{operation} is running under {Path(sys.executable).resolve()}, but the "
+            f"{operation} is running under {sys.executable}, but the "
             f"configured interpreter is {self.python_executable}. Restart through the "
             "configured interpreter; Brilliance will not substitute the active Python."
         )
@@ -597,6 +593,21 @@ def _table(payload: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ResearchEnvironmentError(f"Runtime config section [{key}] must be a table.")
     return value
+
+
+def active_python_matches(configured: Path) -> bool:
+    """Check both the interpreter binary and the environment it runs in."""
+    active = Path(sys.executable)
+    try:
+        if not active.samefile(configured):
+            return False
+        # A base install and multiple venvs may share the same binary.
+        for prefix in (configured.parent, configured.parent.parent):
+            if (prefix / "pyvenv.cfg").is_file():
+                return prefix.samefile(sys.prefix)
+        return sys.prefix == sys.base_prefix
+    except OSError:
+        return active.absolute() == configured.absolute()
 
 
 def _resolve(root: Path, value: str) -> Path:

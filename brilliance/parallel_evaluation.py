@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import sys
 import tempfile
 import time
 from concurrent.futures import as_completed
@@ -72,7 +71,7 @@ class ParallelEvaluator:
     def __init__(self, evaluator_factory: Callable, *, workers: int | None = None,
                  on_result: Callable | None = None, cancellation_check: Callable | None = None,
                  environment=None):
-        from .research_environment import ResearchEnvironment
+        from .research_environment import ResearchEnvironment, active_python_matches
         from .parallel_safety import validate_worker_factory
         from .population_optimization import _integer_option
         if os.environ.get("BRILLIANCE_EVALUATOR_WORKER") == "1":
@@ -81,7 +80,7 @@ class ParallelEvaluator:
         if not callable(evaluator_factory):
             raise TypeError("evaluator_factory must be callable")
         env = environment or ResearchEnvironment.load()
-        if environment is None and Path(sys.executable).resolve() != env.python_executable.resolve():
+        if environment is None and not active_python_matches(env.python_executable):
             raise RuntimeError("Parallel evaluation must run with the configured Python interpreter")
         capacity = env.local_worker_processes if env.compute_backend == "local_process" else 1
         requested = capacity if workers is None else _integer_option(workers, "workers", 1, capacity)

@@ -37,7 +37,7 @@ def _python_julia_environment(env: MutableMapping[str, str]) -> Path | None:
         except Exception:
             configured_python = ""
     virtual_environment = (
-        Path(configured_python).resolve().parent.parent / "julia_env"
+        Path(configured_python).absolute().parent.parent / "julia_env"
         if configured_python
         else Path("__missing_configured_python__")
     )
