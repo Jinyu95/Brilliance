@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 import time
 from contextlib import contextmanager
@@ -113,6 +114,8 @@ class ResearchChatService:
         self.conversations = ResearchConversationStore(self.store.root)
         self.agent_evidence = AgentEvidenceStore(self.store.root)
         self._summary_cache: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._artifact_versions: dict[str, tuple[float, str]] = {}
+        self._artifact_version_lock = threading.Lock()
         self._command_lock = threading.RLock()
 
     @property
@@ -122,7 +125,7 @@ class ResearchChatService:
     def list_projects(self) -> list[dict[str, Any]]:
         projects: list[dict[str, Any]] = []
         for project_id in self.store.list_project_ids():
-            signature = self._project_file_version(project_id)
+            signature = self._project_file_version(project_id, summary_only=True)
             cached = self._summary_cache.get(project_id)
             if cached is not None and cached[0] == signature:
                 projects.append(dict(cached[1]))
@@ -833,7 +836,40 @@ class ResearchChatService:
             raise LookupError(f"Research project not found: {project_id}")
         return self._project_file_version(project_id)
 
-    def _project_file_version(self, project_id: str) -> str:
+    def _artifact_version(self, directory: Path) -> str:
+        # Historical outputs can have tens of thousands of entries. Reuse one
+        # scan across tabs while continuing to poll progress and jobs live.
+        with self._artifact_version_lock:
+            cached = self._artifact_versions.get(directory.name)
+            if cached and time.monotonic() < cached[0]:
+                return cached[1]
+            root = directory / "workspace" / "artifacts"
+            digest = hashlib.sha256()
+            pending = [root]
+            while pending:
+                parent = pending.pop()
+                try:
+                    with os.scandir(parent) as children:
+                        entries = sorted(children, key=lambda entry: entry.name)
+                except FileNotFoundError:
+                    continue
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(Path(entry.path))
+                    elif stat.S_ISREG(info.st_mode):
+                        identity = (entry.path, info.st_mtime_ns, info.st_size)
+                        digest.update(repr(identity).encode("utf-8"))
+            version = digest.hexdigest()
+            self._artifact_versions[directory.name] = (time.monotonic() + 30, version)
+            return version
+
+    def _project_file_version(self, project_id: str, *, summary_only: bool = False) -> str:
         """Hash small filesystem identities without parsing multi-megabyte evidence."""
         project_dir = self.root / project_id
         revisions = sorted((project_dir / "revisions").glob("*.json"))
@@ -843,46 +879,25 @@ class ResearchChatService:
             for directory in (project_dir / "jobs").glob("job-*")
             if (paths := sorted((directory / "revisions").glob("*.json")))
         ]
-        conversations = sorted((project_dir / "conversation").glob("*.json"))
         codex_state = project_dir / "codex" / "state.json"
-        workspace_artifacts = (
-            [
-                path
-                for path in (project_dir / "workspace" / "artifacts").rglob("*")
-                if path.is_file()
-            ]
-            if (project_dir / "workspace" / "artifacts").is_dir()
-            else []
-        )
-        workspace_progress = (
-            [
-                path
-                for path in (project_dir / "workspace" / "progress").rglob("*.json")
-                if path.is_file()
-            ]
-            if (project_dir / "workspace" / "progress").is_dir()
-            else []
-        )
-        tracked = [
-            path
-            for path in [
-                latest_revision,
-                *job_revisions,
-                *conversations,
-                codex_state if codex_state.is_file() else None,
-                *workspace_artifacts,
-                *workspace_progress,
-                *(project_dir / "workspace" / "programs").glob("*.py"),
-            ]
-            if path
-        ]
-        identities = [
-            (str(path.relative_to(project_dir)), path.stat().st_mtime_ns, path.stat().st_size)
-            for path in tracked
-        ]
+        tracked = [*job_revisions, codex_state]
+        if latest_revision:
+            tracked.append(latest_revision)
+        identities = []
+        if not summary_only:
+            identities.append(("artifacts", self._artifact_version(project_dir), 0))
+            tracked.extend((project_dir / "conversation").glob("*.json"))
+            tracked.extend((project_dir / "workspace" / "progress").rglob("*.json"))
+            tracked.extend((project_dir / "workspace" / "programs").glob("*.py"))
+        for path in sorted(tracked):
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            identities.append((str(path.relative_to(project_dir)), info.st_mtime_ns, info.st_size))
         # Keep the elapsed-time display alive while one native JuTrack batch is
         # still running and therefore has not written another progress file.
-        if self._active_compute_jobs(project_id):
+        if not summary_only and self._active_compute_jobs(project_id):
             identities.append(("managed-compute-heartbeat", int(time.time() // 10), 0))
         return content_hash(identities, length=20)
 

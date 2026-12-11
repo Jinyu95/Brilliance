@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .artifacts import content_hash, json_safe
+from .compute_monitor import process_activity
 from .jutrack_lint import JUTRACK_API_CONTRACT_VERSION, lint_jutrack_api
 from .lattice import LatticeIR
 from .parallel_safety import lint_worker_factory_captures
@@ -421,6 +422,7 @@ def run_research_program(
     started = time.monotonic()
     estimate_reported = False
     last_status = -30.0
+    resources = {}
     with stdout_file.open("wb") as stdout_handle, stderr_file.open("wb") as stderr_handle:
         process = subprocess.Popen(
             command,
@@ -434,8 +436,19 @@ def run_research_program(
         while process.poll() is None:
             elapsed = time.monotonic() - started
             if elapsed - last_status >= 30.0:
+                sample = process_activity(process.pid)
+                if sample["status"] == "alive":
+                    rss = sample["memory_mb"]
+                    available = sample["system_available_mb"]
+                    resources = {
+                        "sampled_at": _now(), "process_count": sample["process_count"],
+                        "process_tree_rss_mb": rss, "system_available_mb": available,
+                        "peak_sampled_tree_rss_mb": max(rss, resources.get("peak_sampled_tree_rss_mb", rss)),
+                        "min_sampled_system_available_mb": min(available, resources.get("min_sampled_system_available_mb", available)),
+                    }
                 _write_json(output / "runtime_status.json", {
                     "status": "running", "pid": process.pid, "elapsed_s": elapsed,
+                    "resources": resources,
                     "durable": durable, "runtime_estimate_s": timeout_s,
                     "runtime_estimate_exceeded": elapsed > timeout_s,
                     "stdout_file": str(stdout_file), "stderr_file": str(stderr_file),
@@ -451,6 +464,7 @@ def run_research_program(
                     process.wait(timeout=10)
                 _write_json(output / "runtime_status.json", {
                     "status": "cancelled", "pid": process.pid, "elapsed_s": elapsed,
+                    "resources": resources,
                     "durable": durable, "reason": "explicit_scientist_cancellation", "updated_at": _now(),
                 })
                 context.raise_if_cancelled()
@@ -474,6 +488,7 @@ def run_research_program(
                     process.wait(timeout=10)
                 _write_json(output / "runtime_status.json", {
                     "status": "timed_out", "pid": process.pid, "elapsed_s": elapsed,
+                    "resources": resources,
                     "durable": False, "timeout_s": timeout_s, "updated_at": _now(),
                 })
                 raise TimeoutError(
@@ -484,6 +499,7 @@ def run_research_program(
     duration = time.monotonic() - started
     _write_json(output / "runtime_status.json", {
         "status": "completed" if process.returncode == 0 else "failed",
+        "resources": resources,
         "pid": process.pid, "elapsed_s": duration, "returncode": process.returncode,
         "durable": durable, "runtime_estimate_s": timeout_s,
         "runtime_estimate_exceeded": duration > timeout_s, "updated_at": _now(),

@@ -36,6 +36,9 @@ Preserve executable code, exact lattice inputs and full-precision outputs.
 Distinguish a unit, a cell, and the complete ring. Use this project's evidence;
 do not import another project's candidate without the scientist's request.
 Write output files under BRILLIANCE_RUN_OUTPUT; stdout is archived automatically.
+When a run reuses saved evidence, record its project-relative path, run ID and
+SHA-256. Read it in place and save new or changed outputs in the new run.
+For a self-contained export, include the referenced inputs and their provenance.
 run.progress, run.finish, checkpoints and plotting helpers are optional conveniences.
 Use durable jobs for long work; preserve completed work when repairing an error.
 

@@ -1,11 +1,13 @@
 """Identify inherited research evidence from a branch's immutable checkpoint."""
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
+
+from .checkpoint_blobs import CHECKPOINT_SCHEMAS
 
 
 def collect_scope(project_dir: Path, project_meta: Mapping[str, Any],
@@ -50,7 +52,7 @@ def collect_scope(project_dir: Path, project_meta: Mapping[str, Any],
         raw = manifest.read_bytes()
         payload = json.loads(raw)
         if (not isinstance(payload, dict) or
-                payload.get("schema") != "brilliance-conversation-checkpoint/v1" or
+                payload.get("schema") not in CHECKPOINT_SCHEMAS or
                 payload.get("project_id") != source_id or payload.get("id") != checkpoint_id or
                 not isinstance(payload.get("files"), dict) or
                 not isinstance(payload.get("conversation"), list)):

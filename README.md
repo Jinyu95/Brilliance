@@ -59,6 +59,20 @@ Configure `auto_continue` and `max_autonomous_increments` under `[interaction]` 
 
 Research results are saved under `research_projects/`. Back up this directory to preserve your work.
 
+### Archive a finished project
+
+After the project's jobs and chat activity have stopped, run this from the repository root. Replace `project-ID` with the project's directory name.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/archive_project.py research_projects/project-ID research_projects/_archives/project-ID.tar.gz
+```
+
+The command packs the entire project, including raw numerical outputs, code, conversations, jobs and checkpoint history. It compares every archived file with the source and checks the directory inventory before publishing one compressed file. The original stays in place. A symbolic link stores its target path. Keep any external inputs and any source projects used by a checkpoint branch with the backup.
+
+To restore, extract into an empty directory with `tar -xzf path/to/project-ID.tar.gz -C path/to/empty-directory`. The archive contains the top-level project folder. Place that folder under the configured project store to reopen it. Keep its original path when saved programs depend on absolute paths.
+
+New conversation checkpoints share one compressed SQLite file per project. Old checkpoints remain readable. Upgrade Brilliance on any other workstation that needs to restore a new checkpoint. For live calculations, `workspace/artifacts/programs/<run-id>/runtime_status.json` records process-tree memory and available system memory sampled every 30 seconds, including the highest sampled usage and lowest sampled availability.
+
 ## Demonstration
 
 Read-only snapshots of research conversations are available in [the example gallery](https://jinyu95.github.io/Brilliance/examples/index.html).

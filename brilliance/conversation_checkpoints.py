@@ -6,15 +6,14 @@ than silently associating later data with an earlier conversation.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
 import re
 import shutil
 import stat
-import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,12 +21,19 @@ from uuid import uuid4
 
 from .artifacts import json_safe
 from .atomic_io import atomic_write_text
+from .checkpoint_blobs import (
+    CHECKPOINT_SCHEMA,
+    CHECKPOINT_SCHEMAS,
+    existing_blobs,
+    open_blobs,
+    restore_blob,
+    save_blob,
+)
 from .projects import ProjectStore, ResearchProject
 
 _ROOTS = ("workspace", "state", "agent_evidence", "evidence")
 _EXCLUDED = {"agent_sessions", "runtime", "progress", "__pycache__", ".git", ".venv",
              "node_modules", ".env", "auth.json", "credentials.json"}
-_SCHEMA = "brilliance-conversation-checkpoint/v1"
 
 
 def _restore_io_path(path: Path) -> Path:
@@ -92,41 +98,21 @@ def _inventory(directory):
             continue
         for parent, dirs, names in os.walk(root, followlinks=False):
             # Windows junctions are reparse points but aren't always symlinks.
-            def allowed(path):
-                info = path.lstat()
-                return not (path.is_symlink() or
+            def allowed(info):
+                return not (stat.S_ISLNK(info.st_mode) or
                     getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
             dirs[:] = [name for name in dirs if name not in _EXCLUDED
-                       and not name.startswith(".") and allowed(Path(parent) / name)]
+                       and not name.startswith(".") and allowed((Path(parent) / name).lstat())]
             for name in names:
                 path = Path(parent) / name
                 if (name in _EXCLUDED or name.startswith(".") or
-                        name.endswith((".tmp", ".lock", ".pyc", ".request")) or not allowed(path)):
+                        name.endswith((".tmp", ".lock", ".pyc", ".request"))):
                     continue
-                info = path.stat()
-                if stat.S_ISREG(info.st_mode):
+                info = path.lstat()
+                if allowed(info) and stat.S_ISREG(info.st_mode):
                     files[path.relative_to(directory).as_posix()] = (
                         info.st_size, info.st_mtime_ns, info.st_ctime_ns)
     return files
-
-
-def _write_blob(source, destination):
-    digest = hashlib.sha256()
-    destination.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=destination, suffix=".tmp")
-    temporary = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as output, source.open("rb") as incoming:
-            for chunk in iter(lambda: incoming.read(1024 * 1024), b""):
-                digest.update(chunk)
-                output.write(chunk)
-        identity = digest.hexdigest()
-        target = destination / identity
-        if not target.exists():
-            os.replace(temporary, target)
-        return identity
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 class ConversationCheckpoints:
@@ -160,24 +146,25 @@ class ConversationCheckpoints:
         before = _inventory(directory)
         files = {}
         index = {}
-        for relative, signature in before.items():
-            old = cache.get(relative, {})
-            digest = old.get("sha256", "")
-            if (old.get("signature") != list(signature) or
-                    not re.fullmatch(r"[0-9a-f]{64}", digest) or
-                    not (storage / "blobs" / digest).is_file()):
-                digest = _write_blob(directory / relative, storage / "blobs")
-            files[relative] = digest
-            index[relative] = {"signature": signature, "sha256": digest}
-        if before != _inventory(directory) or ProjectStore(self.root).load(project_id) != project:
-            raise RuntimeError("Saved research files changed during checkpoint capture; no restorable checkpoint created")
-        payload = {"schema": _SCHEMA, "id": checkpoint_id, "project_id": project_id,
+        with open_blobs(storage, writable=True) as db:
+            known = existing_blobs(storage, db)
+            for relative, signature in before.items():
+                old = cache.get(relative, {})
+                digest = old.get("sha256", "")
+                if (old.get("signature") != list(signature) or
+                        not re.fullmatch(r"[0-9a-f]{64}", digest) or digest not in known):
+                    digest = save_blob(directory / relative, db, known)
+                files[relative] = digest
+                index[relative] = {"signature": signature, "sha256": digest}
+            if before != _inventory(directory) or ProjectStore(self.root).load(project_id) != project:
+                raise RuntimeError("Saved research files changed during checkpoint capture; no restorable checkpoint created")
+        payload = {"schema": CHECKPOINT_SCHEMA, "id": checkpoint_id, "project_id": project_id,
             "captured_at": datetime.now(timezone.utc).isoformat(), "status": "available",
             "project": json_safe(project), "conversation": messages, "files": files,
             "file_mtime_ns": {relative: signature[1] for relative, signature in before.items()},
             "scope": "saved scientific files and conversation; no process memory, jobs, or provider sessions",
             "source_directory": str(directory)}
-        atomic_write_text(manifest_path, json.dumps(payload, ensure_ascii=False, indent=2))
+        atomic_write_text(manifest_path, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         atomic_write_text(cache_path, json.dumps(index))
         return payload
 
@@ -195,7 +182,7 @@ class ConversationCheckpoints:
         if not path.is_file():
             raise LookupError("This conversation has no saved file checkpoint; older states cannot be reconstructed retroactively")
         payload = json.loads(path.read_text(encoding="utf-8"))
-        if payload.get("schema") != _SCHEMA or payload.get("project_id") != project_id:
+        if payload.get("schema") not in CHECKPOINT_SCHEMAS or payload.get("project_id") != project_id:
             raise ValueError("Checkpoint identity mismatch")
         if continuation and not any(
             message.get("role") == "user" and str(message.get("content") or "").strip()
@@ -214,7 +201,9 @@ class ConversationCheckpoints:
         temporary_root = _restore_io_path(self.root / (".restore-" + uuid4().hex))
         staging = temporary_root / new_id
         staging.mkdir(parents=True)
+        connections = ExitStack()
         try:
+            db = connections.enter_context(open_blobs(storage, writable=False))
             regenerated = []
             reset = []
             receipts = {}
@@ -240,20 +229,15 @@ class ConversationCheckpoints:
                     # these only; canonical lattice bytes and identity stay exact.
                     regenerated.append(relative)
                     continue
-                source = storage / "blobs" / digest
                 target.parent.mkdir(parents=True, exist_ok=True)
-                actual = hashlib.sha256()
-                with source.open("rb") as incoming, target.open("xb") as output:
-                    for chunk in iter(lambda: incoming.read(1024 * 1024), b""):
-                        actual.update(chunk)
-                        output.write(chunk)
-                if actual.hexdigest() != digest:
-                    raise ValueError(f"Checkpoint checksum mismatch: {relative}")
+                restore_blob(storage, db, digest, target)
                 if (parts[:2] == ("workspace", "artifacts") and len(parts) == 3
                         and parts[-1].startswith("expert-execution-") and parts[-1].endswith(".json")):
                     receipts[Path(relative).as_posix()] = digest
                 # Preserve ordering used to select the latest saved result.
-                modified = payload.get("file_mtime_ns", {}).get(relative, source.stat().st_mtime_ns)
+                modified = payload.get("file_mtime_ns", {}).get(relative)
+                if modified is None:
+                    modified = (storage / "blobs" / digest).stat().st_mtime_ns
                 os.utime(target, ns=(modified, modified))
             conversation = staging / "conversation"
             conversation.mkdir()
@@ -307,6 +291,7 @@ class ConversationCheckpoints:
             _publish_branch(staging, destination)
             return project
         finally:
+            connections.close()
             # Only our explicit, freshly-created staging directory is removed.
             # Cleanup must not turn a published branch into a reported failure,
             # or obscure the original restore error.

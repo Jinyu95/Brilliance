@@ -42,7 +42,8 @@ def process_activity(pid: int) -> dict:
                 del _samples[next(iter(_samples))]
         return {"status": "alive", "pid": pid, "process_count": len(members),
                 "cpu_seconds": round(cpu, 2), "cpu_percent": round(rate, 1) if rate is not None else None,
-                "memory_mb": round(memory / 1024**2, 1)}
+                "memory_mb": round(memory / 1024**2, 1),
+                "system_available_mb": round(psutil.virtual_memory().available / 1024**2, 1)}
     except psutil.NoSuchProcess:
         return {"status": "exited", "pid": pid}
     except (psutil.AccessDenied, OSError):
